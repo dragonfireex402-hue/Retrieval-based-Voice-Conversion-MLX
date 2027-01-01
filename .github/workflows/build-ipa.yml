@@ -13,45 +13,66 @@ jobs:
 
     steps:
       - name: Download source code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
-          submodules: recursive
+          submodules: false
           lfs: true
 
-      - name: Check Xcode
-        run: xcodebuild -version
-
-      - name: Inspect iOS project
+      - name: Repair missing MLX dependency
         run: |
-          cd Demos/iOS/RVCNative
-          ls -la
-          find . -name "*.xcodeproj"
-          find . -name "*.xcworkspace"
+          set -e
+          path="Demos/iOS/RVCNative/Vendor/mlx-swift"
 
-      - name: Install dependencies
+          git config -f .gitmodules \
+            submodule.mlx-swift.path "$path"
+
+          git config -f .gitmodules \
+            submodule.mlx-swift.url \
+            https://github.com/ml-explore/mlx-swift.git
+
+          git submodule update --init --recursive -- "$path"
+
+          test -f "$path/Package.swift"
+
+          echo "MLX Swift downloaded successfully"
+
+      - name: Select Xcode 26
         run: |
-          cd Demos/iOS/RVCNative
-          if [ -f Podfile ]; then
-            pod install
+          ls /Applications | grep Xcode
+
+          XCODE=$(find /Applications -maxdepth 1 \
+            -name 'Xcode_26*.app' | sort -V | tail -1)
+
+          if [ -n "$XCODE" ]; then
+            sudo xcode-select -s "$XCODE/Contents/Developer"
           fi
+
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Resolve Swift dependencies
+        run: |
+          cd Demos/iOS/RVCNative
+
+          xcodebuild \
+            -resolvePackageDependencies \
+            -workspace RVCNative.xcworkspace \
+            -scheme RVCNative \
+            -derivedDataPath "$RUNNER_TEMP/build"
 
       - name: Build unsigned iPhone app
         run: |
           cd Demos/iOS/RVCNative
 
-          if [ -d RVCNative.xcworkspace ]; then
-            PROJECT=(-workspace RVCNative.xcworkspace)
-          else
-            PROJECT=(-project RVCNative.xcodeproj)
-          fi
-
           xcodebuild \
-            "${PROJECT[@]}" \
+            -workspace RVCNative.xcworkspace \
             -scheme RVCNative \
             -configuration Release \
             -sdk iphoneos \
             -destination "generic/platform=iOS" \
             -derivedDataPath "$RUNNER_TEMP/build" \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -59,12 +80,23 @@ jobs:
 
       - name: Package IPA
         run: |
+          set -e
+
+          APP=$(find "$RUNNER_TEMP/build/Build/Products/Release-iphoneos" \
+            -maxdepth 1 -name "*.app" -type d | head -1)
+
+          if [ -z "$APP" ]; then
+            echo "Application was not found"
+            exit 1
+          fi
+
           mkdir -p Payload
-          cp -R "$RUNNER_TEMP/build/Build/Products/Release-iphoneos/RVCNative.app" Payload/
+          cp -R "$APP" Payload/
           zip -qry RVCNative.ipa Payload
+          ls -lh RVCNative.ipa
 
       - name: Upload IPA
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: RVCNative-iOS
           path: RVCNative.ipa
